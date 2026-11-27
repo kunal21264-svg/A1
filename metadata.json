@@ -1,0 +1,6 @@
+{
+  "name": "Maya",
+  "description": "M.A.Y.A. — Tony Stark J.A.R.V.I.S. Standalone Android Autonomous Assistant optimized for Motorola Moto G57 Power",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

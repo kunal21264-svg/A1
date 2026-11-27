@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Maya</string>
+    <string name="accessibility_service_label">M.A.Y.A. Autonomous Hand Engine</string>
+    <string name="accessibility_service_description">Enables M.A.Y.A. to inspect live screen elements, execute human-like touch gestures across apps, detect launched games for auto-profiles, and intercept Volume-Down for instant under-30ms emergency abort.</string>
+    <string name="hud_notification_channel">M.A.Y.A. Stark HUD Core</string>
+    <string name="hud_notification_title">M.A.Y.A. Stark HUD Active</string>
+    <string name="hud_notification_text">Arc-Reactor overlay standing by. Tap HUD or press Volume-Down to abort any mission.</string>
+    <string name="tab_cockpit">Cockpit</string>
+    <string name="tab_brains">Brains</string>
+    <string name="tab_vision">Vision</string>
+    <string name="tab_protocols">Protocols</string>
+    <string name="tab_macros">Macros</string>
+    <string name="tab_diagnostics">Telemetry</string>
+</resources>

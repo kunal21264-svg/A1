@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import com.example.data.MayaRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.min
 
 data class InstalledAppEntry(
@@ -33,31 +36,6 @@ class FuzzyAppResolver(
     private val context: Context,
     private val repository: MayaRepository
 ) {
-    private val builtInAliases: Map<String, List<String>> = mapOf(
-        "whatsapp" to listOf("whatapp", "watsap", "whatsap", "watsapp", "wa", "whats app", "wp"),
-        "telegram" to listOf("telegame", "telegran", "telgram", "tg", "tele"),
-        "chrome" to listOf("chrone", "crome", "chrom", "google chrome", "brouser", "browser"),
-        "youtube" to listOf("yt", "utube", "youtub", "you tube"),
-        "instagram" to listOf("insta", "instgram", "ig", "instagrm"),
-        "spotify" to listOf("spotfy", "spotifi", "spoti"),
-        "discord" to listOf("discrd", "discod", "dc"),
-        "settings" to listOf("setings", "setting", "config", "system settings"),
-        "camera" to listOf("cam", "camra", "photo"),
-        "calculator" to listOf("calc", "calci", "calculater"),
-        "gmail" to listOf("mail", "email", "g mail"),
-        "maps" to listOf("gmaps", "google maps", "map", "navigation"),
-        "messages" to listOf("sms", "msg", "text", "messaging"),
-        "phone" to listOf("dialer", "call", "calls", "dial"),
-        "play store" to listOf("playstore", "store", "play"),
-        "clock" to listOf("alarm", "timer", "stopwatch"),
-        "files" to listOf("file manager", "explorer", "my files"),
-        "gallery" to listOf("photos", "pictures", "google photos"),
-        "termux" to listOf("terminal", "shell", "cmd", "console"),
-        "bgmi" to listOf("pubg", "battlegrounds", "bgmi"),
-        "cod" to listOf("codm", "call of duty"),
-        "free fire" to listOf("ff", "freefire")
-    )
-
     @Volatile
     private var cachedApps: List<InstalledAppEntry> = emptyList()
 
@@ -87,24 +65,24 @@ class FuzzyAppResolver(
             return AppResolutionResult(false, rawQuery, "", "", 0f, note = "Empty app name")
         }
 
-        val apps = cachedApps.ifEmpty { refreshInstalledApps() }
+        val apps = cachedApps.ifEmpty {
+            withContext(Dispatchers.IO) { refreshInstalledApps() }
+        }
 
         // 1. Check custom user nicknames saved in Room SQLite first
         val customNicknames = repository.getAppNicknames()
         var effectiveQuery = cleaned
         for (nick in customNicknames) {
-            if (normalize(nick.keyTitle) == cleaned || cleaned.contains(normalize(nick.keyTitle))) {
+            val normKey = normalize(nick.keyTitle)
+            if (normKey == cleaned || cleaned.contains(normKey)) {
                 effectiveQuery = normalize(nick.content)
                 break
             }
         }
 
-        // 2. Check built-in phonetic typo alias table
-        for ((canonical, aliases) in builtInAliases) {
-            if (effectiveQuery == canonical || aliases.any { it == effectiveQuery }) {
-                effectiveQuery = canonical
-                break
-            }
+        // 2. O(1) lookup in built-in phonetic typo alias table
+        ALIAS_TO_CANONICAL[effectiveQuery]?.let { canonical ->
+            effectiveQuery = canonical
         }
 
         // 3. Exact or substring match against installed apps
@@ -202,15 +180,17 @@ class FuzzyAppResolver(
 
     private fun normalize(input: String): String =
         input.lowercase()
-            .replace(Regex("[^a-z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(NON_ALPHA_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
 
     private fun similarity(a: String, b: String): Float {
         if (a.isEmpty() || b.isEmpty()) return 0f
         if (a == b) return 1f
-        val dist = levenshtein(a, b)
         val maxLen = maxOf(a.length, b.length)
+        // Quick length-difference lower bound pruning (cannot exceed 0.56f if length gap > 45%)
+        if (abs(a.length - b.length).toFloat() / maxLen.toFloat() > 0.45f) return 0f
+        val dist = levenshtein(a, b)
         return 1f - (dist.toFloat() / maxLen.toFloat())
     }
 
@@ -229,5 +209,41 @@ class FuzzyAppResolver(
             }
         }
         return dp[n]
+    }
+
+    companion object {
+        private val NON_ALPHA_REGEX = Regex("[^a-z0-9 ]")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        private val ALIAS_TO_CANONICAL: Map<String, String> = buildMap {
+            val table = mapOf(
+                "whatsapp" to listOf("whatapp", "watsap", "whatsap", "watsapp", "wa", "whats app", "wp"),
+                "telegram" to listOf("telegame", "telegran", "telgram", "tg", "tele"),
+                "chrome" to listOf("chrone", "crome", "chrom", "google chrome", "brouser", "browser"),
+                "youtube" to listOf("yt", "utube", "youtub", "you tube"),
+                "instagram" to listOf("insta", "instgram", "ig", "instagrm"),
+                "spotify" to listOf("spotfy", "spotifi", "spoti"),
+                "discord" to listOf("discrd", "discod", "dc"),
+                "settings" to listOf("setings", "setting", "config", "system settings"),
+                "camera" to listOf("cam", "camra", "photo"),
+                "calculator" to listOf("calc", "calci", "calculater"),
+                "gmail" to listOf("mail", "email", "g mail"),
+                "maps" to listOf("gmaps", "google maps", "map", "navigation"),
+                "messages" to listOf("sms", "msg", "text", "messaging"),
+                "phone" to listOf("dialer", "call", "calls", "dial"),
+                "play store" to listOf("playstore", "store", "play"),
+                "clock" to listOf("alarm", "timer", "stopwatch"),
+                "files" to listOf("file manager", "explorer", "my files"),
+                "gallery" to listOf("photos", "pictures", "google photos"),
+                "termux" to listOf("terminal", "shell", "cmd", "console"),
+                "bgmi" to listOf("pubg", "battlegrounds", "bgmi"),
+                "cod" to listOf("codm", "call of duty"),
+                "free fire" to listOf("ff", "freefire")
+            )
+            for ((canonical, aliases) in table) {
+                put(canonical, canonical)
+                for (alias in aliases) put(alias, canonical)
+            }
+        }
     }
 }

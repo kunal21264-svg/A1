@@ -28,13 +28,13 @@ class OfflineSkillRouter(
         val lower = text.lowercase()
 
         // 1. Instant voice/text abort commands
-        if (lower in listOf("stop", "quiet", "shut up", "abort", "cancel mission", "stop maya")) {
+        if (lower in ABORT_COMMANDS) {
             MissionStateBus.triggerInstantAbort("Voice/Text Command")
             return OfflineSkillResult(true, "Standing down immediately, sir.")
         }
 
         // 2. Explicit Live Screen Explanation requests
-        if (lower.matches(Regex(".*(explain.*screen|what.?s on my screen|see my screen|read my screen|look at my screen|what am i looking at|what is this on screen).*"))) {
+        if (EXPLAIN_SCREEN_REGEX.matches(lower)) {
             return OfflineSkillResult(
                 handled = true,
                 replyText = "Scanning your live screen now, sir.",
@@ -44,13 +44,13 @@ class OfflineSkillRouter(
         }
 
         // 3. Time & Date
-        if (lower.matches(Regex(".*(what time|current time|tell me the time|what is the date|today'?s date).*"))) {
-            val now = SimpleDateFormat("EEEE, MMMM d · h:mm a", Locale.US).format(Date())
+        if (TIME_DATE_REGEX.matches(lower)) {
+            val now = DATE_FORMAT.get()!!.format(Date())
             return OfflineSkillResult(true, "It is currently $now, sir.")
         }
 
         // 4. Hardware Telemetry readout
-        if (lower.matches(Regex(".*(battery|ram|memory|cpu|temp|temperature|telemetry|system status|hardware status).*")) &&
+        if (TELEMETRY_REGEX.matches(lower) &&
             !lower.contains("open ") && !lower.contains("search ") && !lower.contains("tap ") && !lower.contains("click ")
         ) {
             val t = telemetry.captureTelemetry()
@@ -72,7 +72,7 @@ class OfflineSkillRouter(
 
         // 6. Volume control
         if (lower.contains("volume")) {
-            val pctMatch = Regex("(\\d{1,3})\\s*%?").find(lower)
+            val pctMatch = VOLUME_PCT_REGEX.find(lower)
             val msg = when {
                 lower.contains("mute") || lower.contains("zero") -> telemetry.setMediaVolumePercent(0)
                 lower.contains("max") || lower.contains("full") -> telemetry.setMediaVolumePercent(100)
@@ -86,7 +86,7 @@ class OfflineSkillRouter(
 
         // 7. Brightness control
         if (lower.contains("brightness")) {
-            val pctMatch = Regex("(\\d{1,3})").find(lower)
+            val pctMatch = NUMBER_REGEX.find(lower)
             val target = when {
                 pctMatch != null -> pctMatch.groupValues[1].toInt()
                 lower.contains("max") || lower.contains("full") -> 100
@@ -120,16 +120,10 @@ class OfflineSkillRouter(
         }
 
         // 9. Detect UI Control / Multi-Step Autonomous Hand Actions across ANY screen!
-        val actionVerbs = listOf(
-            "tap ", "click ", "press ", "scroll ", "swipe ", "type ", "search ", "mute ",
-            "unmute ", "send ", "reply ", "play ", "pause ", "select ", "like ", "subscribe",
-            "follow ", "turn on ", "turn off ", "go back", "close this", "open settings",
-            "one by one", "mute all", "message ", "find ", "control ", "fix this"
-        )
         val isMultiStep = lower.contains(" and ") || lower.contains(" then ") ||
-            actionVerbs.any { lower.contains(it) }
+            ACTION_VERBS.any { lower.contains(it) }
 
-        val openPrefix = Regex("^(open|launch|start|run)\\s+(.+)$").find(lower)
+        val openPrefix = OPEN_PREFIX_REGEX.find(lower)
         if (openPrefix != null && !isMultiStep) {
             val targetApp = openPrefix.groupValues[2].trim()
             val res = appResolver.launchAppByName(targetApp)
@@ -153,5 +147,25 @@ class OfflineSkillRouter(
         }
 
         return OfflineSkillResult(handled = false)
+    }
+
+    companion object {
+        private val ABORT_COMMANDS = setOf("stop", "quiet", "shut up", "abort", "cancel mission", "stop maya")
+        private val EXPLAIN_SCREEN_REGEX = Regex(".*(explain.*screen|what.?s on my screen|see my screen|read my screen|look at my screen|what am i looking at|what is this on screen).*")
+        private val TIME_DATE_REGEX = Regex(".*(what time|current time|tell me the time|what is the date|today'?s date).*")
+        private val TELEMETRY_REGEX = Regex(".*(battery|ram|memory|cpu|temp|temperature|telemetry|system status|hardware status).*")
+        private val VOLUME_PCT_REGEX = Regex("(\\d{1,3})\\s*%?")
+        private val NUMBER_REGEX = Regex("(\\d{1,3})")
+        private val OPEN_PREFIX_REGEX = Regex("^(open|launch|start|run)\\s+(.+)$")
+        private val ACTION_VERBS = listOf(
+            "tap ", "click ", "press ", "scroll ", "swipe ", "type ", "search ", "mute ",
+            "unmute ", "send ", "reply ", "play ", "pause ", "select ", "like ", "subscribe",
+            "follow ", "turn on ", "turn off ", "go back", "close this", "open settings",
+            "one by one", "mute all", "message ", "find ", "control ", "fix this"
+        )
+        private val DATE_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat("EEEE, MMMM d · h:mm a", Locale.US)
+        }
     }
 }

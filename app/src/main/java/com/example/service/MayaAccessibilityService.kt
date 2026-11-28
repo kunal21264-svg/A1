@@ -116,7 +116,7 @@ class MayaAccessibilityService : AccessibilityService() {
         if (targetRoot != null) {
             val (sw, sh) = getRealScreenSize()
             val screenRect = Rect(0, 0, sw, sh)
-            traverseNodes(targetRoot, screenRect, collected, maxNodes = 95)
+            traverseNodes(targetRoot, screenRect, collected, maxNodes = 95, depth = 0, maxDepth = 22)
         }
 
         val hash = collected.joinToString("|") {
@@ -160,9 +160,11 @@ class MayaAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo,
         screenRect: Rect,
         out: MutableList<AccessibilityUiNode>,
-        maxNodes: Int
+        maxNodes: Int,
+        depth: Int,
+        maxDepth: Int
     ) {
-        if (out.size >= maxNodes) return
+        if (out.size >= maxNodes || depth > maxDepth) return
         val rect = Rect()
         node.getBoundsInScreen(rect)
 
@@ -198,10 +200,11 @@ class MayaAccessibilityService : AccessibilityService() {
             )
         }
 
-        for (i in 0 until node.childCount) {
+        val count = node.childCount
+        for (i in 0 until count) {
             if (out.size >= maxNodes) break
-            val child = node.getChild(i) ?: continue
-            traverseNodes(child, screenRect, out, maxNodes)
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverseNodes(child, screenRect, out, maxNodes, depth + 1, maxDepth)
         }
     }
 
@@ -466,13 +469,15 @@ class MayaAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findNodeByBounds(root: AccessibilityNodeInfo, target: Rect): AccessibilityNodeInfo? {
+    private fun findNodeByBounds(root: AccessibilityNodeInfo, target: Rect, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > 22) return null
         val rect = Rect()
         root.getBoundsInScreen(rect)
         if (rect == target) return root
-        for (i in 0 until root.childCount) {
-            val child = root.getChild(i) ?: continue
-            findNodeByBounds(child, target)?.let { return it }
+        val count = root.childCount
+        for (i in 0 until count) {
+            val child = runCatching { root.getChild(i) }.getOrNull() ?: continue
+            findNodeByBounds(child, target, depth + 1)?.let { return it }
         }
         return null
     }

@@ -63,8 +63,8 @@ interface MayaDao {
     @Query("DELETE FROM memory_facts WHERE id = :factId")
     suspend fun deleteMemoryFact(factId: Long)
 
-    // --- Conversation History ---
-    @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
+    // --- Conversation History (bounded to latest 40 for constant RAM & fast Compose diffing) ---
+    @Query("SELECT * FROM (SELECT * FROM chat_messages ORDER BY timestamp DESC LIMIT 40) ORDER BY timestamp ASC")
     fun observeChatMessages(): Flow<List<ChatMessageEntity>>
 
     @Query("SELECT * FROM chat_messages ORDER BY timestamp DESC LIMIT 12")

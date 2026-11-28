@@ -95,7 +95,9 @@ fun MacrosScreen(viewModel: MayaViewModel) {
 
         // 2. Macro Cards
         items(macros, key = { it.id }) { macro ->
-            val stepCount = runCatching { JSONArray(macro.stepsJson).length() }.getOrDefault(1)
+            val stepCount = remember(macro.stepsJson) {
+                runCatching { JSONArray(macro.stepsJson).length() }.getOrDefault(1)
+            }
             StarkPanelCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

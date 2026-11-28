@@ -611,7 +611,6 @@ private fun HeroArcReactorBanner(
     micGranted: Boolean,
     onRequestMicPermission: () -> Unit
 ) {
-    val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val lastRoute by viewModel.lastActiveRoute.collectAsStateWithLifecycle()
@@ -668,19 +667,13 @@ private fun HeroArcReactorBanner(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    ArcReactorOrb(
+                    ReactiveArcReactorOrb(
+                        viewModel = viewModel,
                         isListening = isListening,
                         isActiveMission = missionActive,
                         isThinking = isThinking,
-                        rmsLevel = rmsLevel,
-                        size = 86.dp,
-                        onClick = {
-                            if (!micGranted) {
-                                onRequestMicPermission()
-                            } else {
-                                viewModel.toggleLiveVoice()
-                            }
-                        }
+                        micGranted = micGranted,
+                        onRequestMicPermission = onRequestMicPermission
                     )
                 }
 
@@ -723,4 +716,30 @@ private fun HeroArcReactorBanner(
             }
         }
     }
+}
+
+@Composable
+private fun ReactiveArcReactorOrb(
+    viewModel: MayaViewModel,
+    isListening: Boolean,
+    isActiveMission: Boolean,
+    isThinking: Boolean,
+    micGranted: Boolean,
+    onRequestMicPermission: () -> Unit
+) {
+    val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
+    ArcReactorOrb(
+        isListening = isListening,
+        isActiveMission = isActiveMission,
+        isThinking = isThinking,
+        rmsLevel = rmsLevel,
+        size = 86.dp,
+        onClick = {
+            if (!micGranted) {
+                onRequestMicPermission()
+            } else {
+                viewModel.toggleLiveVoice()
+            }
+        }
+    )
 }

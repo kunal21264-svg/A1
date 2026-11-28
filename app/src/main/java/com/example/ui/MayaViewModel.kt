@@ -130,11 +130,14 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     val statusToast: StateFlow<String?> = _statusToast.asStateFlow()
 
     private var activeChatJob: kotlinx.coroutines.Job? = null
+    private val isAppForeground = MutableStateFlow(true)
 
     init {
         viewModelScope.launch {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 repository.ensureSeeded()
+                // Initialize orchestrator callbacks off the main thread for instant cold start
+                graph.orchestrator
                 graph.appResolver.refreshInstalledApps()
                 _telemetry.value = graph.telemetryEngine.captureTelemetry()
             }
@@ -146,10 +149,11 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
             toggleLiveVoice()
         }
 
-        // Gentle 6-second background telemetry refresh strictly off the main thread
+        // Lifecycle-aware 8-second telemetry refresh: pauses completely when app is backgrounded
         viewModelScope.launch {
             while (true) {
-                delay(6000L)
+                delay(8000L)
+                if (!isAppForeground.value) continue
                 val snap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     graph.telemetryEngine.captureTelemetry()
                 }
@@ -157,6 +161,13 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
                 _permissions.value = checkPermissions()
                 graph.brainRouter.refreshCooldownSnapshot()
             }
+        }
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        isAppForeground.value = foreground
+        if (foreground) {
+            refreshDiagnostics()
         }
     }
 
@@ -234,8 +245,9 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
             _isThinking.value = true
             _streamingReply.value = ""
             _streamingRouteLabel.value = "Connecting neural route..."
+            var liveFrame: android.graphics.Bitmap? = null
             try {
-                val (memoriesText, historyPairs, liveFrame) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val (memoriesText, historyPairs, capturedFrame) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val mems = repository.getRecentMemories()
                         .take(8)
                         .joinToString("\n") { "- [${it.category}] ${it.keyTitle}: ${it.content}" }
@@ -255,6 +267,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
 
                     Triple(mems, recentMsgs, frame)
                 }
+                liveFrame = capturedFrame
 
                 val t = _telemetry.value
                 val deviceCtx = "Moto G57 Power live state: Battery ${t.batteryPercent}% (${t.batteryTempC}°C), " +
@@ -298,6 +311,7 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
                 repository.appendChat("MAYA", err, "ROUTER FAULT")
                 _statusToast.value = err.take(140)
             } finally {
+                liveFrame?.takeIf { !it.isRecycled }?.recycle()
                 _streamingReply.value = ""
                 _streamingRouteLabel.value = ""
                 _isThinking.value = false
@@ -591,10 +605,16 @@ class MayaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFlashlightQuick() {
-        val next = !graph.telemetryEngine.isFlashlightOn
-        val (_, msg) = graph.telemetryEngine.setFlashlight(next)
-        _telemetry.value = graph.telemetryEngine.captureTelemetry()
-        _statusToast.value = msg
+        viewModelScope.launch {
+            val next = !graph.telemetryEngine.isFlashlightOn
+            val (_, msg) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                graph.telemetryEngine.setFlashlight(next)
+            }
+            _telemetry.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                graph.telemetryEngine.captureTelemetry()
+            }
+            _statusToast.value = msg
+        }
     }
 
     // Settings mutators

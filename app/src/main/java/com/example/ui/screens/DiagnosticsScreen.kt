@@ -67,6 +67,7 @@ fun DiagnosticsScreen(
     var memTitle by remember { mutableStateOf("") }
     var memContent by remember { mutableStateOf("") }
     var isNickname by remember { mutableStateOf(true) }
+    val recentLogs = remember(logs) { logs.take(25) }
 
     LazyColumn(
         modifier = Modifier
@@ -292,7 +293,7 @@ fun DiagnosticsScreen(
         }
 
         // 5. Live System & Execution Logs
-        item {
+        item(key = "logs_header") {
             StarkSectionHeader(
                 title = "Live Stark System Logs (${logs.size})",
                 subtitle = "Real-time hardware, router, protocol & hand engine trace",
@@ -300,7 +301,7 @@ fun DiagnosticsScreen(
             )
         }
 
-        items(logs.take(25)) { entry ->
+        items(recentLogs, key = { it.id }) { entry ->
             StarkPanelCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

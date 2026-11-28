@@ -73,6 +73,33 @@ class DeviceTelemetryEngine(private val context: Context) {
     var isFlashlightOn: Boolean = false
         private set
 
+    private val cachedCpuCores: Int = Runtime.getRuntime().availableProcessors()
+
+    private val cachedCpuMaxMhz: Int by lazy {
+        var maxMhz = 0
+        for (i in 0 until cachedCpuCores) {
+            readSysInt("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")?.let { khz ->
+                if (khz / 1000 > maxMhz) maxMhz = khz / 1000
+            }
+        }
+        maxMhz
+    }
+
+    private val cachedTorchCameraId: String? by lazy {
+        runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull()
+    }
+
+    private val cachedDisplaySummary: String by lazy {
+        val dm = context.resources.displayMetrics
+        "${dm.widthPixels}×${dm.heightPixels} · ${dm.densityDpi}dpi"
+    }
+
     fun captureTelemetry(): TelemetrySnapshot {
         // 1. Battery & Thermals
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -101,21 +128,18 @@ class DeviceTelemetryEngine(private val context: Context) {
         val usedGb = (totalGb - availGb).coerceAtLeast(0f)
         val ramPct = if (totalGb > 0f) ((usedGb / totalGb) * 100).toInt().coerceIn(0, 100) else 0
 
-        // 3. CPU Core Frequencies (safe sysfs readout, zero root needed)
-        val cores = Runtime.getRuntime().availableProcessors()
+        // 3. CPU Core Frequencies (safe sysfs readout, max freq cached once)
+        val cores = cachedCpuCores
         var curMhzSum = 0
         var curMhzCount = 0
-        var maxMhz = 0
         for (i in 0 until cores) {
             readSysInt("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_cur_freq")?.let { khz ->
                 curMhzSum += khz / 1000
                 curMhzCount++
             }
-            readSysInt("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")?.let { khz ->
-                if (khz / 1000 > maxMhz) maxMhz = khz / 1000
-            }
         }
         val avgCurMhz = if (curMhzCount > 0) curMhzSum / curMhzCount else 0
+        val maxMhz = cachedCpuMaxMhz
 
         // 4. Storage
         val statFs = StatFs(Environment.getDataDirectory().path)
@@ -132,9 +156,8 @@ class DeviceTelemetryEngine(private val context: Context) {
             else -> "Connected"
         }
 
-        // 6. Display metrics
-        val dm = context.resources.displayMetrics
-        val displayStr = "${dm.widthPixels}×${dm.heightPixels} · ${dm.densityDpi}dpi"
+        // 6. Display metrics (cached)
+        val displayStr = cachedDisplaySummary
 
         // 7. Audio & DND
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -176,10 +199,7 @@ class DeviceTelemetryEngine(private val context: Context) {
     fun setFlashlight(enable: Boolean): Pair<Boolean, String> {
         return runCatching {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val torchCameraId = cm.cameraIdList.firstOrNull { id ->
-                cm.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            } ?: return false to "No flashlight hardware detected"
+            val torchCameraId = cachedTorchCameraId ?: return false to "No flashlight hardware detected"
             cm.setTorchMode(torchCameraId, enable)
             isFlashlightOn = enable
             MissionStateBus.log("HARDWARE", "Flashlight switched ${if (enable) "ON" else "OFF"}")
@@ -280,13 +300,12 @@ class DeviceTelemetryEngine(private val context: Context) {
     suspend fun runDiagnosticShellCommand(rawCommand: String): String = withContext(Dispatchers.IO) {
         val cmd = rawCommand.trim()
         if (cmd.isBlank()) return@withContext "Enter a diagnostic command (e.g. uname -a, uptime, df -h, getprop ro.product.model)."
-        val firstToken = cmd.split(Regex("\\s+")).firstOrNull()?.lowercase().orEmpty()
-        val allowed = setOf("uname", "uptime", "df", "getprop", "ping", "date", "id", "free", "pm", "dumpsys")
-        if (firstToken !in allowed) {
-            return@withContext "Blocked for device safety. Allowed diagnostic utilities: ${allowed.joinToString(", ")}"
+        val tokens = cmd.split(WHITESPACE_REGEX)
+        val firstToken = tokens.firstOrNull()?.lowercase().orEmpty()
+        if (firstToken !in ALLOWED_SHELL_COMMANDS) {
+            return@withContext "Blocked for device safety. Allowed diagnostic utilities: ${ALLOWED_SHELL_COMMANDS.joinToString(", ")}"
         }
         return@withContext runCatching {
-            val tokens = cmd.split(Regex("\\s+"))
             val safeTokens = if (firstToken == "ping" && "-c" !in tokens) {
                 listOf("ping", "-c", "2") + tokens.drop(1)
             } else {
@@ -306,4 +325,9 @@ class DeviceTelemetryEngine(private val context: Context) {
     private fun readSysInt(path: String): Int? = runCatching {
         File(path).takeIf { it.exists() && it.canRead() }?.readText()?.trim()?.toIntOrNull()
     }.getOrNull()
+
+    companion object {
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val ALLOWED_SHELL_COMMANDS = setOf("uname", "uptime", "df", "getprop", "ping", "date", "id", "free", "pm", "dumpsys")
+    }
 }

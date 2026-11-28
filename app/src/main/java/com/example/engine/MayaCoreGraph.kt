@@ -10,24 +10,26 @@ import com.example.data.MayaRepository
  * Lightweight standalone dependency graph shared across MainActivity and Android Services.
  */
 class MayaCoreGraph private constructor(appContext: Context) {
-    val database: MayaDatabase = MayaDatabase.getInstance(appContext)
-    val preferences: MayaPreferences = MayaPreferences(appContext)
-    val repository: MayaRepository = MayaRepository(database.mayaDao(), preferences)
-    val brainRouter: MultiBrainRouter = MultiBrainRouter(repository)
-    val appResolver: FuzzyAppResolver = FuzzyAppResolver(appContext, repository)
-    val telemetryEngine: DeviceTelemetryEngine = DeviceTelemetryEngine(appContext)
-    val offlineSkillRouter: OfflineSkillRouter = OfflineSkillRouter(telemetryEngine, appResolver, repository)
-    val voiceEngine: VoiceIoEngine = VoiceIoEngine(appContext)
-    val replayBuffer: VisualReplayBuffer = VisualReplayBuffer(appContext)
-    val orchestrator: AutonomousAgentOrchestrator = AutonomousAgentOrchestrator(
-        context = appContext,
-        repository = repository,
-        brainRouter = brainRouter,
-        appResolver = appResolver,
-        telemetry = telemetryEngine,
-        voiceEngine = voiceEngine,
-        replayBuffer = replayBuffer
-    )
+    val database: MayaDatabase by lazy { MayaDatabase.getInstance(appContext) }
+    val preferences: MayaPreferences by lazy { MayaPreferences(appContext) }
+    val repository: MayaRepository by lazy { MayaRepository(database.mayaDao(), preferences) }
+    val brainRouter: MultiBrainRouter by lazy { MultiBrainRouter(repository) }
+    val appResolver: FuzzyAppResolver by lazy { FuzzyAppResolver(appContext, repository) }
+    val telemetryEngine: DeviceTelemetryEngine by lazy { DeviceTelemetryEngine(appContext) }
+    val offlineSkillRouter: OfflineSkillRouter by lazy { OfflineSkillRouter(telemetryEngine, appResolver, repository) }
+    val voiceEngine: VoiceIoEngine by lazy { VoiceIoEngine(appContext) }
+    val replayBuffer: VisualReplayBuffer by lazy { VisualReplayBuffer(appContext) }
+    val orchestrator: AutonomousAgentOrchestrator by lazy {
+        AutonomousAgentOrchestrator(
+            context = appContext,
+            repository = repository,
+            brainRouter = brainRouter,
+            appResolver = appResolver,
+            telemetry = telemetryEngine,
+            voiceEngine = voiceEngine,
+            replayBuffer = replayBuffer
+        )
+    }
 
     companion object {
         @Volatile

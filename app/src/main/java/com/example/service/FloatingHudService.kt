@@ -46,6 +46,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -409,17 +411,22 @@ class FloatingHudService : Service() {
 
     private fun observeStateStreams() {
         serviceScope.launch {
-            preferences.settingsFlow.collectLatest { settings ->
-                isPinned = settings.hudPinned
-                miniHudParams?.let { params ->
-                    params.alpha = settings.hudOpacity.coerceIn(0.35f, 1.0f)
-                    miniHudContainer?.let { view ->
-                        runCatching { windowManager.updateViewLayout(view, params) }
+            preferences.settingsFlow
+                .map { it.hudPinned to it.hudOpacity.coerceIn(0.35f, 1.0f) }
+                .distinctUntilChanged()
+                .collectLatest { (pinned, opacity) ->
+                    isPinned = pinned
+                    miniHudParams?.let { params ->
+                        if (params.alpha != opacity) {
+                            params.alpha = opacity
+                            miniHudContainer?.let { view ->
+                                runCatching { windowManager.updateViewLayout(view, params) }
+                            }
+                        }
                     }
+                    highlightCanvasView?.hudOpacity = opacity
+                    highlightCanvasView?.invalidate()
                 }
-                highlightCanvasView?.hudOpacity = settings.hudOpacity
-                highlightCanvasView?.invalidate()
-            }
         }
 
         serviceScope.launch {
@@ -613,6 +620,11 @@ private class StarkHologramOverlayView(context: Context) : View(context) {
         color = Color.parseColor("#22D3EE")
     }
 
+    private val colorCyan = Color.parseColor("#22D3EE")
+    private val colorEmerald = Color.parseColor("#34D399")
+    private val colorGold = Color.parseColor("#F59E0B")
+    private val colorCrimson = Color.parseColor("#F87171")
+
     private val reusableRect = RectF()
     private val reusableBadgeRect = RectF()
     private val reusableBannerRect = RectF()
@@ -624,10 +636,10 @@ private class StarkHologramOverlayView(context: Context) : View(context) {
 
         for (box in highlights) {
             val colorInt = when (box.tone) {
-                HighlightTone.CYAN -> Color.parseColor("#22D3EE")
-                HighlightTone.EMERALD -> Color.parseColor("#34D399")
-                HighlightTone.GOLD -> Color.parseColor("#F59E0B")
-                HighlightTone.CRIMSON -> Color.parseColor("#F87171")
+                HighlightTone.CYAN -> colorCyan
+                HighlightTone.EMERALD -> colorEmerald
+                HighlightTone.GOLD -> colorGold
+                HighlightTone.CRIMSON -> colorCrimson
             }
             bracketPaint.color = colorInt
             bracketPaint.alpha = alphaScale
@@ -680,7 +692,7 @@ private class StarkHologramOverlayView(context: Context) : View(context) {
             canvas.drawCircle(handCursor.targetX, handCursor.targetY, 16f, handCorePaint)
 
             if (handCursor.actionLabel.isNotBlank()) {
-                labelPaint.color = Color.parseColor("#22D3EE")
+                labelPaint.color = colorCyan
                 canvas.drawText(
                     handCursor.actionLabel,
                     (handCursor.targetX + 54f).coerceAtMost(width - 260f),
@@ -701,7 +713,7 @@ private class StarkHologramOverlayView(context: Context) : View(context) {
             reusableBannerRect.set(44f, 108f, width - 44f, 186f)
             canvas.drawRoundRect(reusableBannerRect, 20f, 20f, bannerBgPaint)
             canvas.drawRoundRect(reusableBannerRect, 20f, 20f, bannerBorderPaint)
-            labelPaint.color = Color.parseColor("#F59E0B")
+            labelPaint.color = colorGold
             val text = "STEP ${missionState.currentStep}/${missionState.maxSteps} · ${missionState.statusBanner.take(44)} · VOL-DOWN STOP"
             canvas.drawText(text, reusableBannerRect.left + 22f, reusableBannerRect.centerY() + 10f, labelPaint)
         }

@@ -102,4 +102,30 @@ class ExampleRobolectricTest {
         assertEquals(540, annotated.width)
         assertEquals(1200, annotated.height)
     }
+
+    @Test
+    fun `live screen bus perceptual hash detects frame changes and diagnostic logs use unique ids`() {
+        val frameA = Bitmap.createBitmap(180, 400, Bitmap.Config.ARGB_8888)
+        frameA.eraseColor(android.graphics.Color.BLACK)
+        val hashA1 = LiveScreenMirrorBus.computeFastPerceptualHash(frameA)
+        val hashA2 = LiveScreenMirrorBus.computeFastPerceptualHash(frameA)
+        assertEquals(hashA1, hashA2)
+
+        val frameB = Bitmap.createBitmap(180, 400, Bitmap.Config.ARGB_8888)
+        frameB.eraseColor(android.graphics.Color.CYAN)
+        val hashB = LiveScreenMirrorBus.computeFastPerceptualHash(frameB)
+        assertTrue(hashA1 != hashB)
+
+        LiveScreenMirrorBus.publishFrame(frameA)
+        LiveScreenMirrorBus.publishFrame(frameB)
+        val copy = LiveScreenMirrorBus.getFreshFrameCopy()
+        assertNotNull(copy)
+        LiveScreenMirrorBus.setMirroringActive(false)
+
+        com.example.engine.MissionStateBus.log("OPT", "First entry")
+        com.example.engine.MissionStateBus.log("OPT", "Second entry")
+        val logs = com.example.engine.MissionStateBus.diagnosticLogs.value
+        assertTrue(logs.size >= 2)
+        assertTrue(logs[0].id != logs[1].id)
+    }
 }

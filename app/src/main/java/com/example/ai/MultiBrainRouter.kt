@@ -399,8 +399,12 @@ class MultiBrainRouter(private val repository: MayaRepository) {
     ): BrainResponse {
         return when (type) {
             ProviderType.FIREBASE_AI_LOGIC -> executeFirebaseAiLogicStreaming(provider, modelId, request, onToken)
-            else -> {
-                val resp = executeOnSlot(type, provider, keySlot, modelId, request)
+            ProviderType.FREELLMAPI,
+            ProviderType.GROQ,
+            ProviderType.OPENROUTER,
+            ProviderType.OLLAMA_CUSTOM -> executeOpenAiCompatibleStreaming(type, provider, keySlot, modelId, request, onToken)
+            ProviderType.GEMINI_DIRECT -> {
+                val resp = executeGeminiDirect(provider, keySlot, modelId, request)
                 onToken(resp.text)
                 resp
             }
@@ -445,13 +449,19 @@ class MultiBrainRouter(private val repository: MayaRepository) {
         val inputContents = buildFirebaseContents(request, scaledBitmap)
 
         val accumulated = StringBuilder()
-        withTimeout(45_000L) {
-            model.generateContentStream(inputContents).collect { chunk ->
-                val piece = chunk.text.orEmpty()
-                if (piece.isNotEmpty()) {
-                    accumulated.append(piece)
-                    onToken(accumulated.toString())
+        try {
+            withTimeout(45_000L) {
+                model.generateContentStream(inputContents).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        accumulated.append(piece)
+                        onToken(accumulated.toString())
+                    }
                 }
+            }
+        } finally {
+            if (scaledBitmap != null && scaledBitmap !== request.imageBitmap && !scaledBitmap.isRecycled) {
+                scaledBitmap.recycle()
             }
         }
 
@@ -492,8 +502,14 @@ class MultiBrainRouter(private val repository: MayaRepository) {
         val inputContents = buildFirebaseContents(request, scaledBitmap)
 
         val timeoutMs = if (request.preferFastModel) 32_000L else 45_000L
-        val response = withTimeout(timeoutMs) {
-            model.generateContent(inputContents)
+        val response = try {
+            withTimeout(timeoutMs) {
+                model.generateContent(inputContents)
+            }
+        } finally {
+            if (scaledBitmap != null && scaledBitmap !== request.imageBitmap && !scaledBitmap.isRecycled) {
+                scaledBitmap.recycle()
+            }
         }
 
         val text = response.text?.trim()
@@ -605,7 +621,7 @@ class MultiBrainRouter(private val repository: MayaRepository) {
 
         val httpReq = Request.Builder()
             .url(url)
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
         return withTimeout(35_000L) {
@@ -689,15 +705,129 @@ class MultiBrainRouter(private val repository: MayaRepository) {
 
     private class VisionRejectedException(message: String) : Exception(message)
 
-    private suspend fun postOpenAiPayload(
+    private suspend fun executeOpenAiCompatibleStreaming(
+        type: ProviderType,
+        provider: BrainProviderEntity,
+        keySlot: ApiKeyEntity,
+        modelId: String,
+        request: BrainRequest,
+        onToken: (String) -> Unit
+    ): BrainResponse {
+        val base = provider.baseUrl.trimEnd('/')
+        val chatUrl = when {
+            base.endsWith("/chat/completions") -> base
+            base.endsWith("/v1") -> "$base/chat/completions"
+            else -> "$base/v1/chat/completions"
+        }
+
+        val includeImage = request.imageBitmap != null
+        return try {
+            postOpenAiStreamingPayload(chatUrl, type, provider, keySlot, modelId, request, includeImage, onToken)
+        } catch (e: VisionRejectedException) {
+            Log.w(TAG, "Streaming model $modelId rejected vision payload; falling back to text-only stream")
+            postOpenAiStreamingPayload(chatUrl, type, provider, keySlot, modelId, request, false, onToken)
+                .copy(usedVisionFallback = true)
+        }
+    }
+
+    private suspend fun postOpenAiStreamingPayload(
         url: String,
         type: ProviderType,
         provider: BrainProviderEntity,
         keySlot: ApiKeyEntity,
         modelId: String,
         request: BrainRequest,
-        includeImage: Boolean
+        includeImage: Boolean,
+        onToken: (String) -> Unit
     ): BrainResponse {
+        val payload = buildOpenAiPayload(type, modelId, request, includeImage, stream = true)
+        val reqBuilder = buildOpenAiHttpRequest(url, type, keySlot, payload)
+            .addHeader("Accept", "text/event-stream")
+
+        return withTimeout(40_000L) {
+            clientFor(url).newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val err = extractErrorMessage(bodyStr)
+                    if (includeImage && (resp.code == 400 || resp.code == 422) &&
+                        (err.contains("image", true) || err.contains("vision", true) || err.contains("content", true))
+                    ) {
+                        throw VisionRejectedException(err)
+                    }
+                    throw IllegalStateException("HTTP ${resp.code}: $err")
+                }
+
+                val contentType = resp.header("Content-Type").orEmpty()
+                val body = resp.body ?: throw IllegalStateException("Empty stream body from ${provider.displayName}")
+
+                // Handle proxies that ignore stream=true and return standard JSON
+                if (!contentType.contains("event-stream", ignoreCase = true) && contentType.contains("json", ignoreCase = true)) {
+                    val jsonStr = body.string()
+                    val json = JSONObject(jsonStr)
+                    val text = json.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        ?.trim()
+                    if (text.isNullOrBlank()) throw IllegalStateException("Empty completion from ${provider.displayName}")
+                    onToken(text)
+                    return@use BrainResponse(
+                        text = text,
+                        providerType = type,
+                        providerName = provider.displayName,
+                        modelUsed = json.optString("model").ifBlank { modelId },
+                        keyLabel = keySlot.label,
+                        latencyMs = 0L
+                    )
+                }
+
+                val source = body.source()
+                val accumulated = StringBuilder()
+                var actualModel = modelId
+                while (!source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") break
+                    runCatching {
+                        val chunkJson = JSONObject(data)
+                        val m = chunkJson.optString("model")
+                        if (m.isNotBlank()) actualModel = m
+                        val delta = chunkJson.optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("delta")
+                            ?.optString("content")
+                            .orEmpty()
+                        if (delta.isNotEmpty()) {
+                            accumulated.append(delta)
+                            onToken(accumulated.toString())
+                        }
+                    }
+                }
+
+                val finalText = accumulated.toString().trim()
+                if (finalText.isBlank()) {
+                    throw IllegalStateException("Empty SSE stream from ${provider.displayName}")
+                }
+                BrainResponse(
+                    text = finalText,
+                    providerType = type,
+                    providerName = provider.displayName,
+                    modelUsed = actualModel,
+                    keyLabel = keySlot.label,
+                    latencyMs = 0L
+                )
+            }
+        }
+    }
+
+    private fun buildOpenAiPayload(
+        type: ProviderType,
+        modelId: String,
+        request: BrainRequest,
+        includeImage: Boolean,
+        stream: Boolean
+    ): JSONObject {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", request.systemInstruction))
 
@@ -727,13 +857,24 @@ class MultiBrainRouter(private val repository: MayaRepository) {
             .put("temperature", request.temperature.toDouble())
             .put("max_tokens", request.maxTokens)
 
-        if (request.requireJson && type != ProviderType.OLLAMA_CUSTOM) {
+        if (stream) {
+            payload.put("stream", true)
+        }
+        if (request.requireJson && !stream && type != ProviderType.OLLAMA_CUSTOM) {
             payload.put("response_format", JSONObject().put("type", "json_object"))
         }
+        return payload
+    }
 
+    private fun buildOpenAiHttpRequest(
+        url: String,
+        type: ProviderType,
+        keySlot: ApiKeyEntity,
+        payload: JSONObject
+    ): Request.Builder {
         val reqBuilder = Request.Builder()
             .url(url)
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
 
         if (keySlot.apiKey.isNotBlank()) {
             reqBuilder.addHeader("Authorization", "Bearer ${keySlot.apiKey}")
@@ -742,6 +883,20 @@ class MultiBrainRouter(private val repository: MayaRepository) {
             reqBuilder.addHeader("HTTP-Referer", "https://maya.stark.mobile")
             reqBuilder.addHeader("X-Title", "MAYA Stark Mobile")
         }
+        return reqBuilder
+    }
+
+    private suspend fun postOpenAiPayload(
+        url: String,
+        type: ProviderType,
+        provider: BrainProviderEntity,
+        keySlot: ApiKeyEntity,
+        modelId: String,
+        request: BrainRequest,
+        includeImage: Boolean
+    ): BrainResponse {
+        val payload = buildOpenAiPayload(type, modelId, request, includeImage, stream = false)
+        val reqBuilder = buildOpenAiHttpRequest(url, type, keySlot, payload)
 
         return withTimeout(35_000L) {
             clientFor(url).newCall(reqBuilder.build()).execute().use { resp ->
@@ -884,8 +1039,18 @@ class MultiBrainRouter(private val repository: MayaRepository) {
 
     private fun bitmapToBase64Jpeg(bitmap: Bitmap): String {
         val scaled = scaleBitmapForMobile(bitmap, 480)
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        return try {
+            val out = ByteArrayOutputStream(32 * 1024)
+            scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+        }
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 }

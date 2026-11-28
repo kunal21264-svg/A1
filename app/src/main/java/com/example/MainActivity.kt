@@ -62,6 +62,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
@@ -181,6 +183,14 @@ fun MayaRootApp(viewModel: MayaViewModel = viewModel()) {
         val msg = statusToast ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearToast()
+    }
+
+    // Pause background telemetry polling immediately when app goes to background (zero battery drain)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.setAppForeground(true)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        viewModel.setAppForeground(false)
     }
 
     // Back press on any secondary workspace returns cleanly to the Cockpit

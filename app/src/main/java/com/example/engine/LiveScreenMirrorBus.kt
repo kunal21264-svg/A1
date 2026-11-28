@@ -9,7 +9,6 @@ import android.graphics.Typeface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * High-Efficiency Real-Time Live Screen Vision Frame Bus.
@@ -20,7 +19,34 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object LiveScreenMirrorBus {
 
-    private val latestFullFrameRef = AtomicReference<Bitmap?>(null)
+    private val frameLock = Any()
+    private var latestFullFrame: Bitmap? = null
+
+    private val somLock = Any()
+    private val somGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(65, 34, 211, 238)
+        strokeWidth = 1.2f
+        style = Paint.Style.STROKE
+    }
+    private val somTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(185, 245, 158, 11)
+        typeface = Typeface.MONOSPACE
+    }
+    private val somBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(215, 34, 211, 238)
+        strokeWidth = 2f
+        style = Paint.Style.STROKE
+    }
+    private val somTagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(230, 6, 9, 17)
+        style = Paint.Style.FILL
+    }
+    private val somTagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(34, 211, 238)
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+    private val somNodeRect = RectF()
+    private val somTagRect = RectF()
 
     private val _isMirroringActive = MutableStateFlow(false)
     val isMirroringActive: StateFlow<Boolean> = _isMirroringActive.asStateFlow()
@@ -53,7 +79,14 @@ object LiveScreenMirrorBus {
         _isMirroringActive.value = active
         _captureResolution.value = resolution
         if (!active) {
-            latestFullFrameRef.set(null)
+            val oldFrame = synchronized(frameLock) {
+                val prev = latestFullFrame
+                latestFullFrame = null
+                prev
+            }
+            if (oldFrame != null && !oldFrame.isRecycled) {
+                runCatching { oldFrame.recycle() }
+            }
             _previewThumbnail.value = null
             _liveWatchModeActive.value = false
             _latestFrameHash.value = 0L
@@ -66,17 +99,28 @@ object LiveScreenMirrorBus {
 
     fun publishFrame(bitmap: Bitmap) {
         val hash = computeFastPerceptualHash(bitmap)
-        latestFullFrameRef.set(bitmap)
+        val evicted = synchronized(frameLock) {
+            val prev = latestFullFrame
+            latestFullFrame = bitmap
+            prev
+        }
+        if (evicted != null && evicted !== bitmap && !evicted.isRecycled) {
+            runCatching { evicted.recycle() }
+        }
+
         _frameTimestampMs.value = System.currentTimeMillis()
         _latestFrameHash.value = hash
         _framesCapturedCount.value = _framesCapturedCount.value + 1L
 
-        // Only allocate/emit a lightweight preview thumbnail when user is actually viewing the Vision tab
+        // Only allocate/emit a lightweight RGB_565 preview thumbnail (50% less RAM) when Vision tab is open
         if (isPreviewScreenVisible) {
             val thumb = runCatching {
                 val tw = (bitmap.width / 2).coerceIn(140, 220)
                 val th = (bitmap.height * tw / bitmap.width.coerceAtLeast(1)).coerceIn(220, 460)
-                Bitmap.createScaledBitmap(bitmap, tw, th, false)
+                val scaled = Bitmap.createScaledBitmap(bitmap, tw, th, false)
+                val rgb565 = scaled.copy(Bitmap.Config.RGB_565, false)
+                if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
+                rgb565
             }.getOrNull()
             if (thumb != null) {
                 _previewThumbnail.value = thumb
@@ -85,11 +129,13 @@ object LiveScreenMirrorBus {
     }
 
     fun getFreshFrameCopy(): Bitmap? {
-        val current = latestFullFrameRef.get() ?: return null
-        if (current.isRecycled) return null
-        return runCatching {
-            current.copy(Bitmap.Config.ARGB_8888, false)
-        }.getOrNull()
+        return synchronized(frameLock) {
+            val current = latestFullFrame ?: return null
+            if (current.isRecycled) return null
+            runCatching {
+                current.copy(Bitmap.Config.ARGB_8888, false)
+            }.getOrNull()
+        }
     }
 
     /**
@@ -138,63 +184,46 @@ object LiveScreenMirrorBus {
         val scaleX = w / realScreenWidth.coerceAtLeast(1).toFloat()
         val scaleY = h / realScreenHeight.coerceAtLeast(1).toFloat()
 
-        // 1. Subtle 250-unit coordinate guide lines (0..1000 normalized space)
-        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(65, 34, 211, 238)
-            strokeWidth = 1.2f
-            style = Paint.Style.STROKE
-        }
-        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(185, 245, 158, 11)
-            textSize = (w * 0.032f).coerceIn(12f, 18f)
-            typeface = Typeface.MONOSPACE
-        }
-        for (step in listOf(250, 500, 750)) {
-            val gx = w * (step / 1000f)
-            val gy = h * (step / 1000f)
-            canvas.drawLine(gx, 0f, gx, h, gridPaint)
-            canvas.drawLine(0f, gy, w, gy, gridPaint)
-            canvas.drawText("$step", gx + 3f, 18f, tickPaint)
-            canvas.drawText("$step", 3f, gy - 3f, tickPaint)
-        }
+        synchronized(somLock) {
+            // 1. Subtle 250-unit coordinate guide lines (0..1000 normalized space)
+            somTickPaint.textSize = (w * 0.032f).coerceIn(12f, 18f)
+            for (step in intArrayOf(250, 500, 750)) {
+                val gx = w * (step / 1000f)
+                val gy = h * (step / 1000f)
+                canvas.drawLine(gx, 0f, gx, h, somGridPaint)
+                canvas.drawLine(0f, gy, w, gy, somGridPaint)
+                canvas.drawText(step.toString(), gx + 3f, 18f, somTickPaint)
+                canvas.drawText(step.toString(), 3f, gy - 3f, somTickPaint)
+            }
 
-        // 2. Numbered Set-of-Mark markers on interactive/clickable/editable nodes
-        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 34, 211, 238)
-            strokeWidth = 2f
-            style = Paint.Style.STROKE
-        }
-        val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(230, 6, 9, 17)
-            style = Paint.Style.FILL
-        }
-        val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(34, 211, 238)
-            textSize = (w * 0.034f).coerceIn(13f, 20f)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
+            // 2. Numbered Set-of-Mark markers on interactive/clickable/editable nodes
+            somTagTextPaint.textSize = (w * 0.034f).coerceIn(13f, 20f)
 
-        val interactiveNodes = nodes.filter { it.isClickable || it.isEditable || it.isScrollable }.take(32)
-        for (node in interactiveNodes) {
-            val r = RectF(
-                node.bounds.left * scaleX,
-                node.bounds.top * scaleY,
-                node.bounds.right * scaleX,
-                node.bounds.bottom * scaleY
-            )
-            if (r.width() < 6f || r.height() < 6f) continue
-            canvas.drawRect(r, boxPaint)
+            var drawn = 0
+            for (node in nodes) {
+                if (drawn >= 32) break
+                if (!node.isClickable && !node.isEditable && !node.isScrollable) continue
+                somNodeRect.set(
+                    node.bounds.left * scaleX,
+                    node.bounds.top * scaleY,
+                    node.bounds.right * scaleX,
+                    node.bounds.bottom * scaleY
+                )
+                if (somNodeRect.width() < 6f || somNodeRect.height() < 6f) continue
+                canvas.drawRect(somNodeRect, somBoxPaint)
 
-            val label = "${node.index}"
-            val tw = tagTextPaint.measureText(label)
-            val tagRect = RectF(
-                r.left.coerceIn(0f, (w - tw - 10f).coerceAtLeast(0f)),
-                r.top.coerceIn(0f, (h - 22f).coerceAtLeast(0f)),
-                (r.left + tw + 8f).coerceAtMost(w),
-                (r.top + 20f).coerceAtMost(h)
-            )
-            canvas.drawRoundRect(tagRect, 3f, 3f, tagBgPaint)
-            canvas.drawText(label, tagRect.left + 4f, tagRect.bottom - 4f, tagTextPaint)
+                val label = node.index.toString()
+                val tw = somTagTextPaint.measureText(label)
+                somTagRect.set(
+                    somNodeRect.left.coerceIn(0f, (w - tw - 10f).coerceAtLeast(0f)),
+                    somNodeRect.top.coerceIn(0f, (h - 22f).coerceAtLeast(0f)),
+                    (somNodeRect.left + tw + 8f).coerceAtMost(w),
+                    (somNodeRect.top + 20f).coerceAtMost(h)
+                )
+                canvas.drawRoundRect(somTagRect, 3f, 3f, somTagBgPaint)
+                canvas.drawText(label, somTagRect.left + 4f, somTagRect.bottom - 4f, somTagTextPaint)
+                drawn++
+            }
         }
 
         return mutable

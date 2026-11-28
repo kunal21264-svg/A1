@@ -5,6 +5,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,7 +30,9 @@ data class ClipboardAlert(
  */
 class VisualReplayBuffer(private val context: Context) {
     private val maxFrames = 30
-    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val timeFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
 
     private val _frames = MutableStateFlow<List<ReplayFrameSummary>>(emptyList())
     val frames: StateFlow<List<ReplayFrameSummary>> = _frames.asStateFlow()
@@ -37,10 +40,12 @@ class VisualReplayBuffer(private val context: Context) {
     private val _clipboardAlert = MutableStateFlow<ClipboardAlert?>(null)
     val clipboardAlert: StateFlow<ClipboardAlert?> = _clipboardAlert.asStateFlow()
 
+    @Volatile
     private var lastClipboardText = ""
 
     fun recordSnapshot(snapshot: ScreenSnapshot) {
         val topTexts = snapshot.nodes
+            .asSequence()
             .map { it.bestLabel }
             .filter { it.length in 2..60 }
             .distinct()
@@ -49,14 +54,13 @@ class VisualReplayBuffer(private val context: Context) {
 
         val entry = ReplayFrameSummary(
             id = snapshot.capturedAtMs,
-            timestamp = timeFmt.format(Date(snapshot.capturedAtMs)),
+            timestamp = timeFmt.get()!!.format(Date(snapshot.capturedAtMs)),
             packageName = snapshot.packageName.substringAfterLast('.'),
             elementCount = snapshot.nodes.size,
             keyTexts = topTexts.ifBlank { "Visual frame captured" }
         )
 
-        val updated = (listOf(entry) + _frames.value).take(maxFrames)
-        _frames.value = updated
+        _frames.update { current -> (listOf(entry) + current).take(maxFrames) }
     }
 
     fun buildReplayContextPrompt(): String {
@@ -91,7 +95,7 @@ class VisualReplayBuffer(private val context: Context) {
         val alert = ClipboardAlert(
             snippet = text.take(400),
             category = category,
-            capturedAt = timeFmt.format(Date())
+            capturedAt = timeFmt.get()!!.format(Date())
         )
         _clipboardAlert.value = alert
         return alert

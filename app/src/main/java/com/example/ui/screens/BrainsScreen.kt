@@ -70,6 +70,7 @@ fun BrainsScreen(viewModel: MayaViewModel) {
 
     var addKeyProvider by remember { mutableStateOf<BrainProviderEntity?>(null) }
     var editConfigProvider by remember { mutableStateOf<BrainProviderEntity?>(null) }
+    val keysByProvider = remember(allKeys) { allKeys.groupBy { it.providerId } }
 
     LazyColumn(
         modifier = Modifier
@@ -79,7 +80,7 @@ fun BrainsScreen(viewModel: MayaViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Header & Global Pool Actions
-        item {
+        item(key = "brains_header") {
             StarkPanelCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) {
                 StarkSectionHeader(
                     title = "Quota-Proof Multi-Brain Router",
@@ -117,7 +118,7 @@ fun BrainsScreen(viewModel: MayaViewModel) {
 
         // Active 60s Per-Slot Cooldowns (only when slots are cooling down)
         if (cooldowns.isNotEmpty()) {
-            item {
+            item(key = "brains_cooldowns") {
                 StarkPanelCard(borderColor = stark.gold) {
                     Text(
                         text = "ISOLATED 60s SLOT COOLDOWNS (${cooldowns.size})",
@@ -138,9 +139,11 @@ fun BrainsScreen(viewModel: MayaViewModel) {
 
         // Provider Cards
         itemsIndexed(providers, key = { _, p -> p.id }) { index, provider ->
-            val type = runCatching { ProviderType.valueOf(provider.providerType) }
-                .getOrDefault(ProviderType.FREELLMAPI)
-            val providerKeys = allKeys.filter { it.providerId == provider.id }
+            val type = remember(provider.providerType) {
+                runCatching { ProviderType.valueOf(provider.providerType) }
+                    .getOrDefault(ProviderType.FREELLMAPI)
+            }
+            val providerKeys = keysByProvider[provider.id].orEmpty()
             val isTesting = testingId == provider.id
 
             ProviderPoolCard(

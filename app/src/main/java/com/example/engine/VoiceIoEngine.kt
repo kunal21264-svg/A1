@@ -49,65 +49,84 @@ class VoiceIoEngine(private val context: Context) {
     private var requireWakeWord = false
     private var onFinalTranscript: ((String) -> Unit)? = null
 
-    init {
-        initTts()
-    }
+    @Volatile
+    private var ttsInitializing = false
+    @Volatile
+    private var pendingUtterance: Pair<String, StarkPersona>? = null
 
-    private fun initTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ttsReady = true
-                val engine = tts ?: return@TextToSpeech
-                val ukResult = engine.setLanguage(Locale.UK)
-                if (ukResult == TextToSpeech.LANG_MISSING_DATA || ukResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    engine.setLanguage(Locale.US)
-                } else {
-                    val maleUkVoice = engine.voices?.firstOrNull { v ->
-                        v.locale == Locale.UK && !v.isNetworkConnectionRequired &&
-                            (v.name.contains("male", true) || v.name.contains("rjs", true) || v.name.contains("gbd", true))
+    private fun ensureTtsInitialized() {
+        if (ttsReady || ttsInitializing) return
+        ttsInitializing = true
+        mainHandler.post {
+            if (tts != null) return@post
+            tts = TextToSpeech(context.applicationContext) { status ->
+                ttsInitializing = false
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    val engine = tts ?: return@TextToSpeech
+                    val ukResult = engine.setLanguage(Locale.UK)
+                    if (ukResult == TextToSpeech.LANG_MISSING_DATA || ukResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.setLanguage(Locale.US)
+                    } else {
+                        val maleUkVoice = engine.voices?.firstOrNull { v ->
+                            v.locale == Locale.UK && !v.isNetworkConnectionRequired &&
+                                (v.name.contains("male", true) || v.name.contains("rjs", true) || v.name.contains("gbd", true))
+                        }
+                        if (maleUkVoice != null) {
+                            engine.voice = maleUkVoice
+                        }
                     }
-                    if (maleUkVoice != null) {
-                        engine.voice = maleUkVoice
-                    }
-                }
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        _isSpeaking.value = true
-                        if (continuousMode) {
-                            mainHandler.post {
-                                runCatching { speechRecognizer?.cancel() }
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            _isSpeaking.value = true
+                            if (continuousMode) {
+                                mainHandler.post {
+                                    runCatching { speechRecognizer?.cancel() }
+                                }
                             }
                         }
-                    }
 
-                    override fun onDone(utteranceId: String?) {
-                        _isSpeaking.value = false
-                        if (continuousMode) {
-                            mainHandler.postDelayed({
-                                if (continuousMode && !_isSpeaking.value) launchRecognizerIntent()
-                            }, 380L)
+                        override fun onDone(utteranceId: String?) {
+                            _isSpeaking.value = false
+                            if (continuousMode) {
+                                mainHandler.postDelayed({
+                                    if (continuousMode && !_isSpeaking.value) launchRecognizerIntent()
+                                }, 380L)
+                            }
                         }
-                    }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        _isSpeaking.value = false
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            _isSpeaking.value = false
+                        }
+                    })
+                    Log.d(TAG, "British executive TTS initialized")
+                    val queued = pendingUtterance
+                    pendingUtterance = null
+                    if (queued != null) {
+                        speak(queued.first, queued.second)
                     }
-                })
-                Log.d(TAG, "British executive TTS initialized")
-            } else {
-                Log.e(TAG, "TTS initialization failed: $status")
+                } else {
+                    Log.e(TAG, "TTS initialization failed: $status")
+                }
             }
         }
     }
 
     fun speak(text: String, persona: StarkPersona = StarkPersona.CLASSIC_STARK_WIT) {
-        if (!ttsReady || text.isBlank()) return
+        if (text.isBlank()) return
         val cleanText = text
-            .replace(Regex("[*#`_]"), "")
-            .replace(Regex("\\s+"), " ")
+            .replace(MARKDOWN_STRIP_REGEX, "")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
             .take(550)
+        if (cleanText.isBlank()) return
+
+        if (!ttsReady) {
+            pendingUtterance = cleanText to persona
+            ensureTtsInitialized()
+            return
+        }
         mainHandler.post {
             tts?.let { engine ->
                 engine.setSpeechRate(persona.speechRate)
@@ -266,11 +285,19 @@ class VoiceIoEngine(private val context: Context) {
 
     fun release() {
         stopListening()
+        pendingUtterance = null
         mainHandler.post {
             runCatching { speechRecognizer?.destroy() }
             speechRecognizer = null
             runCatching { tts?.shutdown() }
             tts = null
+            ttsReady = false
+            ttsInitializing = false
         }
+    }
+
+    companion object {
+        private val MARKDOWN_STRIP_REGEX = Regex("[*#`_]")
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

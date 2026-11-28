@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.update
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 enum class MissionStatus {
     IDLE,
@@ -103,6 +104,7 @@ data class ScreenSnapshot(
 )
 
 data class DiagnosticLogEntry(
+    val id: Long = 0L,
     val time: String,
     val tag: String,
     val message: String,
@@ -114,7 +116,10 @@ data class DiagnosticLogEntry(
  * MayaAccessibilityService, FloatingHudService, and AutonomousAgentOrchestrator.
  */
 object MissionStateBus {
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val nextLogId = AtomicLong(0L)
+    private val timeFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
 
     private val _missionState = MutableStateFlow(AutonomousMissionState())
     val missionState: StateFlow<AutonomousMissionState> = _missionState.asStateFlow()
@@ -210,7 +215,8 @@ object MissionStateBus {
 
     fun log(tag: String, message: String, isError: Boolean = false) {
         val entry = DiagnosticLogEntry(
-            time = timeFormat.format(Date()),
+            id = nextLogId.incrementAndGet(),
+            time = timeFormat.get()!!.format(Date()),
             tag = tag,
             message = message,
             isError = isError

@@ -45,6 +45,7 @@ class LiveScreenCaptureService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var lastFramePublishMs = 0L
+    private var reusablePaddedBitmap: Bitmap? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -176,20 +177,16 @@ class LiveScreenCaptureService : Service() {
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
                     val rowPadding = rowStride - pixelStride * captureW
+                    val paddedWidth = captureW + rowPadding / pixelStride
 
-                    val paddedBitmap = Bitmap.createBitmap(
-                        captureW + rowPadding / pixelStride,
-                        captureH,
-                        Bitmap.Config.ARGB_8888
-                    )
-                    paddedBitmap.copyPixelsFromBuffer(buffer)
-                    val finalBmp = if (rowPadding > 0) {
-                        val c = Bitmap.createBitmap(paddedBitmap, 0, 0, captureW, captureH)
-                        paddedBitmap.recycle()
-                        c
-                    } else {
-                        paddedBitmap
+                    var scratch = reusablePaddedBitmap
+                    if (scratch == null || scratch.isRecycled || scratch.width != paddedWidth || scratch.height != captureH) {
+                        scratch?.takeIf { !it.isRecycled }?.recycle()
+                        scratch = Bitmap.createBitmap(paddedWidth, captureH, Bitmap.Config.ARGB_8888)
+                        reusablePaddedBitmap = scratch
                     }
+                    scratch.copyPixelsFromBuffer(buffer)
+                    val finalBmp = Bitmap.createBitmap(scratch, 0, 0, captureW, captureH)
                     LiveScreenMirrorBus.publishFrame(finalBmp)
                 } catch (e: Exception) {
                     Log.w(TAG, "Frame decode error: ${e.message}")
@@ -229,6 +226,8 @@ class LiveScreenCaptureService : Service() {
         imageReader = null
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
+        reusablePaddedBitmap?.takeIf { !it.isRecycled }?.recycle()
+        reusablePaddedBitmap = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -238,6 +237,8 @@ class LiveScreenCaptureService : Service() {
         runCatching { virtualDisplay?.release() }
         runCatching { imageReader?.close() }
         runCatching { mediaProjection?.stop() }
+        reusablePaddedBitmap?.takeIf { !it.isRecycled }?.recycle()
+        reusablePaddedBitmap = null
         captureThread?.quitSafely()
         super.onDestroy()
     }

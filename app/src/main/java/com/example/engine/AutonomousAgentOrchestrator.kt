@@ -48,7 +48,9 @@ class AutonomousAgentOrchestrator(
     private val replayBuffer: VisualReplayBuffer
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val timeFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
 
     private var activeMissionJob: Job? = null
     private var liveWatchJob: Job? = null
@@ -222,15 +224,14 @@ class AutonomousAgentOrchestrator(
 
             try {
                 // Stage 1: Typo-tolerant app launch if goal names an app to open
-                val openMatch = Regex("^(?:open|launch|go to|start)\\s+([a-zA-Z0-9._-]+)", RegexOption.IGNORE_CASE)
-                    .find(goal)
+                val openMatch = OPEN_GOAL_REGEX.find(goal)
                 if (openMatch != null) {
                     val rawApp = openMatch.groupValues[1]
                     val resolved = appResolver.launchAppByName(rawApp)
                     if (resolved.launched) {
                         val step = MissionStepEntry(
                             stepNumber = 1,
-                            timestamp = timeFmt.format(Date()),
+                            timestamp = timeFmt.get()!!.format(Date()),
                             observedApp = resolved.resolvedName,
                             toolName = "open_app",
                             detail = "Resolved \"$rawApp\" -> ${resolved.resolvedName}",
@@ -302,17 +303,26 @@ class AutonomousAgentOrchestrator(
                         recentSteps = stepLogs.takeLast(5)
                     )
 
-                    val brainResp = brainRouter.generate(
-                        BrainRequest(
-                            prompt = planPrompt,
-                            systemInstruction = AGENT_SYSTEM_PROMPT,
-                            imageBitmap = annotatedBitmap,
-                            requireJson = true,
-                            preferFastModel = true,
-                            temperature = 0.1f,
-                            maxTokens = 320
+                    val brainResp = try {
+                        brainRouter.generate(
+                            BrainRequest(
+                                prompt = planPrompt,
+                                systemInstruction = AGENT_SYSTEM_PROMPT,
+                                imageBitmap = annotatedBitmap,
+                                requireJson = true,
+                                preferFastModel = true,
+                                temperature = 0.1f,
+                                maxTokens = 320
+                            )
                         )
-                    )
+                    } finally {
+                        if (annotatedBitmap != null && annotatedBitmap !== rawBitmap && !annotatedBitmap.isRecycled) {
+                            annotatedBitmap.recycle()
+                        }
+                        if (rawBitmap != null && !rawBitmap.isRecycled) {
+                            rawBitmap.recycle()
+                        }
+                    }
                     lastProvider = "${brainResp.providerName} · ${brainResp.modelUsed}"
 
                     val actionObj = parseJsonObjectSafe(brainResp.text)
@@ -337,7 +347,7 @@ class AutonomousAgentOrchestrator(
                         stepLogs.add(
                             MissionStepEntry(
                                 stepNumber = stepNumber,
-                                timestamp = timeFmt.format(Date()),
+                                timestamp = timeFmt.get()!!.format(Date()),
                                 observedApp = beforeSnapshot.packageName.substringAfterLast('.'),
                                 toolName = "done",
                                 detail = finalSummary,
@@ -472,7 +482,7 @@ class AutonomousAgentOrchestrator(
                     stepLogs.add(
                         MissionStepEntry(
                             stepNumber = stepNumber,
-                            timestamp = timeFmt.format(Date()),
+                            timestamp = timeFmt.get()!!.format(Date()),
                             observedApp = beforeSnapshot.packageName.substringAfterLast('.'),
                             toolName = tool,
                             detail = "$reason${if (!verified) " (visual verify pending)" else ""}",
@@ -598,16 +608,25 @@ class AutonomousAgentOrchestrator(
         """.trimIndent()
 
         return try {
-            val resp = brainRouter.generate(
-                BrainRequest(
-                    prompt = prompt,
-                    systemInstruction = settings.persona.systemPrompt + " Always output concise valid JSON.",
-                    imageBitmap = annotatedBitmap,
-                    requireJson = true,
-                    preferFastModel = true,
-                    maxTokens = 420
+            val resp = try {
+                brainRouter.generate(
+                    BrainRequest(
+                        prompt = prompt,
+                        systemInstruction = settings.persona.systemPrompt + " Always output concise valid JSON.",
+                        imageBitmap = annotatedBitmap,
+                        requireJson = true,
+                        preferFastModel = true,
+                        maxTokens = 420
+                    )
                 )
-            )
+            } finally {
+                if (annotatedBitmap != null && annotatedBitmap !== rawBitmap && !annotatedBitmap.isRecycled) {
+                    annotatedBitmap.recycle()
+                }
+                if (rawBitmap != null && !rawBitmap.isRecycled) {
+                    rawBitmap.recycle()
+                }
+            }
             val json = parseJsonObjectSafe(resp.text)
             val explanation = json.optString("explanation").ifBlank { resp.text }
             val boxes = mutableListOf<OverlayHighlight>()
@@ -906,6 +925,7 @@ class AutonomousAgentOrchestrator(
     }
 
     companion object {
+        private val OPEN_GOAL_REGEX = Regex("^(?:open|launch|go to|start)\\s+([a-zA-Z0-9._-]+)", RegexOption.IGNORE_CASE)
         private const val AGENT_SYSTEM_PROMPT = """
             You are M.A.Y.A., an autonomous live-screen Android control agent running on a Motorola Moto G57 Power.
             You receive BOTH the live screenshot annotated with numbered [#index] Set-of-Mark boxes & a 0..1000 coordinate grid AND the Accessibility UI node list.

@@ -52,8 +52,8 @@ fun ProtocolsScreen(viewModel: MayaViewModel) {
 
     var editingProtocol by remember { mutableStateOf<ProtocolProfileEntity?>(null) }
 
-    val dailyProtocols = protocols.filter { it.category == "DAILY" }
-    val gameProtocols = protocols.filter { it.category == "GAME" }
+    val dailyProtocols = remember(protocols) { protocols.filter { it.category == "DAILY" } }
+    val gameProtocols = remember(protocols) { protocols.filter { it.category == "GAME" } }
 
     LazyColumn(
         modifier = Modifier
